@@ -20,17 +20,22 @@ struct DesktopStickyNotesApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = NoteStore()
     lazy var manager = WindowManager(store: store)
-
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak store] _ in
+            MainActor.assumeIsolated { store?.refreshRecurringNotes() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
         manager.restoreAtStartup()
         manager.showLibrary()
         if let error = store.errorMessage {
             let alert = NSAlert()
-            alert.messageText = "Notes could not be loaded"
+            alert.messageText = "Notes need attention"
             alert.informativeText = error
             alert.runModal()
         }
     }
+
+    func applicationDidBecomeActive(_ notification: Notification) { store.refreshRecurringNotes() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         manager.showLibrary()
@@ -62,14 +67,15 @@ struct NoteCommands: Commands {
             Button("Calendar") { manager.showCalendar() }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
             Divider()
-            Button("Show All Notes") {
-                for note in store.notes { manager.restore(note.id) }
-            }.disabled(store.notes.isEmpty)
+            let current = store.currentNotes
+            Button(current.count == store.notes.count ? "Show All Notes" : "Show Current Notes") {
+                for note in current { manager.restore(note.id) }
+            }.disabled(current.isEmpty)
             Button("Hide All Notes") {
                 for note in store.notes { manager.hide(note.id) }
             }.disabled(store.notes.isEmpty)
             Divider()
-            ForEach(store.notes) { note in
+            ForEach(current) { note in
                 Button((note.isVisible ? "" : "Show: ") + note.displayTitle) { manager.restore(note.id) }
             }
             if store.notes.isEmpty { Text("No Notes — use ⌘N to create one") }

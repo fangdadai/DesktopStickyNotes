@@ -8,19 +8,24 @@ struct NoteStorage {
             .appendingPathComponent("DesktopStickyNotes", isDirectory: true).appendingPathComponent("notes.json")
     }
 
-    func load() throws -> [StickyNote]? {
+    func load() throws -> NoteLibrary? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let notes = try JSONDecoder().decode([StickyNote].self, from: Data(contentsOf: url))
-        guard Set(notes.map(\.id)).count == notes.count else {
-            throw CocoaError(.fileReadCorruptFile)
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        let library: NoteLibrary
+        do {
+            library = try decoder.decode(NoteLibrary.self, from: data)
+        } catch DecodingError.typeMismatch(_, let context) where context.codingPath.isEmpty {
+            library = NoteLibrary(notes: try decoder.decode([StickyNote].self, from: data))
         }
-        return notes
+        guard library.isValid else { throw CocoaError(.fileReadCorruptFile) }
+        return library
     }
 
-    func save(_ notes: [StickyNote]) throws {
+    func save(_ library: NoteLibrary) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(notes).write(to: url, options: .atomic)
+        try encoder.encode(library).write(to: url, options: .atomic)
     }
 }

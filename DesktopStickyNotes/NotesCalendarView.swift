@@ -19,10 +19,11 @@ struct NotesCalendarView: View {
                         PriorityLabel(priority: .medium)
                         PriorityLabel(priority: .low)
                         PriorityLabel(priority: nil)
+                        Label("Completed", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .font(.system(size: 10, weight: .medium))
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Priority key: High, Medium, Low, None")
+                    .accessibilityLabel("Calendar key: High, Medium, Low, None, Completed")
                 }
                 Spacer()
                 Button("Manage Notes") { manager.showLibrary() }
@@ -32,7 +33,7 @@ struct NotesCalendarView: View {
                 .buttonStyle(.borderedProminent)
                 .help("Create a note due on the selected day at 5 PM")
             }
-            .padding(.horizontal, 20).padding(.vertical, 16)
+            .padding(.horizontal, 20).padding(.vertical, 12)
             Divider()
             VStack(spacing: 10) {
                 HStack {
@@ -44,7 +45,7 @@ struct NotesCalendarView: View {
                     Button { changeMonth(1) } label: { Image(systemName: "chevron.right") }
                         .accessibilityLabel("Next month").help("Next month")
                 }
-                LazyVGrid(columns: columns, spacing: 6) {
+                LazyVGrid(columns: columns, spacing: 4) {
                     ForEach(0..<7, id: \.self) { index in
                         Text(calendar.shortStandaloneWeekdaySymbols[(calendar.firstWeekday - 1 + index) % 7])
                             .font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -68,14 +69,15 @@ struct NotesCalendarView: View {
                     }
                 }
             }
-            .padding(20)
+            .padding(.horizontal, 20).padding(.vertical, 16)
             Divider()
             HStack {
                 Text(selectedDay, format: .dateTime.weekday(.wide).month(.abbreviated).day().year())
                     .font(.headline)
                 Spacer()
                 let count = dayNotes.count
-                Text("\(count) \(count == 1 ? "note" : "notes")")
+                let completedCount = dayNotes.filter(\.isCompleted).count
+                Text("\(count) \(count == 1 ? "note" : "notes")" + (completedCount > 0 ? " · \(completedCount) completed" : ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
@@ -122,9 +124,12 @@ struct NotesCalendarView: View {
         let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
         let isInMonth = calendar.isDate(day, equalTo: month, toGranularity: .month)
         let priorities = NoteCalendar.presentPriorities(in: notes)
-        let summary = priorities.map { level in
-            "\(notes.filter { $0.priority == level }.count) \(level?.name.lowercased() ?? "unassigned")"
-        }.joined(separator: ", ")
+        let completedCount = notes.filter(\.isCompleted).count
+        let recurringCount = notes.filter { $0.occurrence != nil }.count
+        let summary = (priorities.map { level in
+            "\(notes.filter { !$0.isCompleted && $0.priority == level }.count) \(level?.name.lowercased() ?? "unassigned")"
+        } + (completedCount > 0 ? ["\(completedCount) completed"] : [])
+            + (recurringCount > 0 ? ["\(recurringCount) recurring"] : [])).joined(separator: ", ")
         return Button {
             selectedDay = day
             month = day
@@ -141,6 +146,10 @@ struct NotesCalendarView: View {
                         PriorityLabel(priority: priority).labelStyle(.iconOnly)
                             .font(.system(size: 9, weight: .semibold))
                     }
+                    if completedCount > 0 {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
+                            .font(.system(size: 9, weight: .semibold))
+                    }
                 }
                 .frame(height: 10).accessibilityHidden(true)
                 Text(notes.isEmpty ? " " : "\(notes.count) \(notes.count == 1 ? "note" : "notes")")
@@ -152,8 +161,8 @@ struct NotesCalendarView: View {
             .contentShape(RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.plain)
-        .help(notes.isEmpty ? "No notes due" : "Priorities: " + summary)
-        .accessibilityLabel(day.formatted(date: .complete, time: .omitted) + ", \(notes.count) \(notes.count == 1 ? "note" : "notes")" + (summary.isEmpty ? "" : ", priorities: " + summary))
+        .help(notes.isEmpty ? "No notes due" : "Tasks: " + summary)
+        .accessibilityLabel(day.formatted(date: .complete, time: .omitted) + ", \(notes.count) \(notes.count == 1 ? "note" : "notes")" + (summary.isEmpty ? "" : ", " + summary))
         .accessibilityValue(isSelected ? "Selected" : "")
     }
 }
@@ -166,26 +175,43 @@ private struct CalendarNoteRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 3).fill(note.color.swiftUIColor).frame(width: 20, height: 28)
-                .accessibilityLabel("\(note.color.name) note")
+            CompletionButton(id: note.id, store: store, compact: true)
             Button { manager.restore(note.id) } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(note.displayTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    HStack(spacing: 8) {
+                        Text(note.displayTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                            .strikethrough(note.isCompleted)
+                            .foregroundStyle(note.isCompleted ? Color.secondary : Color.primary)
+                        NoteBadges(note: note)
+                    }
                     Text(note.content.isEmpty ? "Empty note" : note.content.replacingOccurrences(of: "\n", with: " "))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     HStack(spacing: 8) {
                         PriorityLabel(priority: note.priority)
+                        if note.isCompleted { Text("Completed") }
                         if !note.isVisible { Text("Hidden") }
-                        if note.deadlineNeedsReview { Text("Review deadline") }
+                        if note.deadlineNeedsReview && !note.isCompleted { Text("Review deadline") }
                     }
                     .font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain).help("Open Note")
-            DeadlineButton(id: note.id, store: store, onChange: onDeadlineChange).font(.system(size: 12, weight: .medium))
-                .frame(width: 135, alignment: .leading)
-            Button("Open") { manager.restore(note.id) }
-                .accessibilityLabel("Open \(note.displayTitle)")
+            VStack(alignment: .leading, spacing: 8) {
+                DeadlineButton(id: note.id, store: store, onChange: onDeadlineChange)
+                PostponeMenu(id: note.id, store: store, onChange: onDeadlineChange)
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .frame(width: 135, alignment: .leading)
+            Menu {
+                NoteEditActions(id: note.id, manager: manager, surface: .calendar, onDeadlineChange: onDeadlineChange)
+                Divider()
+                Button("Delete Note…", role: .destructive) { manager.confirmDelete(note.id, from: .calendar) }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 24, height: 24)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("Actions for \(note.displayTitle)")
         }
         .padding(.vertical, 6)
     }

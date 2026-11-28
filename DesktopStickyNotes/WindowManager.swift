@@ -4,6 +4,8 @@ import Combine
 
 @MainActor
 final class WindowManager: NSObject, NSWindowDelegate {
+    enum Surface { case note, library, calendar }
+
     let store: NoteStore
     private var windows: [UUID: NSWindow] = [:]
     private var subscription: AnyCancellable?
@@ -13,12 +15,12 @@ final class WindowManager: NSObject, NSWindowDelegate {
     init(store: NoteStore) {
         self.store = store
         super.init()
-        subscription = store.$notes.receive(on: RunLoop.main).sink { [weak self] _ in self?.synchronize() }
+        subscription = store.$library.receive(on: RunLoop.main).sink { [weak self] _ in self?.synchronize() }
     }
 
     func showLibrary() {
         if libraryWindow == nil {
-            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 500),
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 520),
                                   styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                   backing: .buffered, defer: false)
             window.title = "DesktopStickyNotes"
@@ -37,8 +39,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     func restoreAtStartup() {
-        for note in store.notes {
-            store.update(note.id) { $0.frame = StickyNote.constrainedFrame($0.frame, screens: NSScreen.screens.map(\.visibleFrame)) }
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        for note in store.notes where note.isVisible {
+            let frame = StickyNote.constrainedFrame(note.frame, screens: screens)
+            if frame != note.frame { store.update(note.id) { $0.frame = frame } }
         }
         synchronize()
     }
@@ -123,19 +127,53 @@ final class WindowManager: NSObject, NSWindowDelegate {
         store.flush()
     }
 
-    func confirmDelete(_ id: UUID, fromLibrary: Bool = false) {
-        guard let note = store.note(id) else { return }
-        let parent = fromLibrary ? libraryWindow : windows[id]
-        guard let window = parent, window.attachedSheet == nil else { return }
+    private func window(for id: UUID, from surface: Surface) -> NSWindow? {
+        switch surface {
+        case .note: return windows[id]
+        case .library: return libraryWindow
+        case .calendar: return calendarWindow
+        }
+    }
+
+    func editNote(_ id: UUID, tab: NoteEditorTab = .details, from surface: Surface = .note,
+                  onDeadlineChange: @escaping (Date) -> Void = { _ in }) {
+        guard let note = store.note(id), let parent = window(for: id, from: surface),
+              parent.attachedSheet == nil else { return }
+        let sheet = NSPanel()
+        sheet.isReleasedWhenClosed = false
+        sheet.contentViewController = NSHostingController(rootView: NoteEditor(
+            note: note, series: store.series(for: id), tab: tab, store: store
+        ) { [weak parent, weak sheet] deadline in
+            if let parent, let sheet { parent.endSheet(sheet) }
+            if let deadline { onDeadlineChange(deadline) }
+        })
+        parent.beginSheet(sheet)
+    }
+
+    func confirmDelete(_ id: UUID, from surface: Surface = .note) {
+        guard let note = store.note(id), let window = window(for: id, from: surface),
+              window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "Delete this note?"
-        alert.informativeText = "“\(note.displayTitle)” will be permanently deleted."
+        var scopePicker: NSPopUpButton?
+        if note.occurrence != nil {
+            alert.messageText = "Delete occurrences of this note?"
+            alert.informativeText = "Choose which occurrences of “\(note.displayTitle)” to permanently delete. Deleting this and future occurrences also ends the schedule."
+            let picker = NSPopUpButton(frame: CGRect(x: 0, y: 0, width: 260, height: 26), pullsDown: false)
+            picker.addItems(withTitles: OccurrenceScope.allCases.map(\.rawValue))
+            picker.setAccessibilityLabel("Occurrences to delete")
+            alert.accessoryView = picker
+            scopePicker = picker
+        } else {
+            alert.messageText = "Delete this note?"
+            alert.informativeText = "“\(note.displayTitle)” will be permanently deleted."
+        }
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Delete")
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertSecondButtonReturn else { return }
-            self?.store.delete(id)
+            let scope = scopePicker?.titleOfSelectedItem.flatMap(OccurrenceScope.init(rawValue:)) ?? .only
+            self?.store.delete(id, scope: scope)
             self?.store.flush()
             self?.synchronize()
         }

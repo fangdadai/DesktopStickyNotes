@@ -31,11 +31,14 @@ print "App: $PWD/dist/DesktopStickyNotes.app"
 print "Zip: $PWD/dist/DesktopStickyNotes.zip"
 if [[ "${1:-}" == --install ]]; then
     install_app="$HOME/Applications/DesktopStickyNotes.app"
-    mkdir -p "$HOME/Applications"
+    if [[ -d /Applications/DesktopStickyNotes.app ]]; then
+        install_app=/Applications/DesktopStickyNotes.app
+    fi
+    mkdir -p "${install_app:h}"
     rm -rf "$install_app"
     ditto --norsrc --noextattr "$source_app" "$install_app"
     codesign --verify --deep --strict "$install_app"
     print "Installed: $install_app"
 else
-    print 'Double-click the app in Finder, or run again with --install to install in ~/Applications.'
+    print 'Double-click the app in Finder, or run again with --install to update the installed copy.'
 fi

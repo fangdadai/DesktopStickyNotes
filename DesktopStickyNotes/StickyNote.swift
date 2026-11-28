@@ -42,6 +42,24 @@ struct StickyNote: Identifiable, Codable, Equatable {
     var frame = CGRect(x: 160, y: 240, width: 300, height: 320)
     var isVisible = true
     var isPinned = false
+    var isCompleted = false
+    var occurrence: NoteOccurrence?
+    var checklist: [ChecklistItem] = []
+
+    var progress: ChecklistProgress? { ChecklistProgress(checklist) }
+
+    var details: NoteDetails {
+        get { NoteDetails(title: title, content: content, color: color, priority: priority, checklist: checklist) }
+        set {
+            title = newValue.title
+            content = newValue.content
+            color = newValue.color
+            priority = newValue.priority
+            checklist = newValue.checklist
+        }
+    }
+
+    func isOverdue(at now: Date = Date()) -> Bool { !isCompleted && deadline < now }
 
     static func defaultDeadline(on day: Date = Date(), calendar: Calendar = .current) -> Date {
         calendar.date(bySettingHour: 17, minute: 0, second: 0, of: day) ?? day
@@ -72,7 +90,8 @@ struct StickyNote: Identifiable, Codable, Equatable {
 // Notes saved before titles, deadlines and priorities remain readable.
 extension StickyNote {
     private enum CodingKeys: String, CodingKey {
-        case id, title, deadline, deadlineNeedsReview, priority, content, color, frame, isVisible, isPinned
+        case id, title, deadline, deadlineNeedsReview, priority, content, color, frame, isVisible, isPinned, isCompleted
+        case occurrence, checklist
     }
 
     init(from decoder: Decoder) throws {
@@ -90,13 +109,22 @@ extension StickyNote {
         frame = try values.decode(CGRect.self, forKey: .frame)
         isVisible = try values.decode(Bool.self, forKey: .isVisible)
         isPinned = try values.decode(Bool.self, forKey: .isPinned)
+        isCompleted = try values.decodeIfPresent(Bool.self, forKey: .isCompleted) ?? false
+        occurrence = try values.decodeIfPresent(NoteOccurrence.self, forKey: .occurrence)
+        checklist = try values.decodeIfPresent([ChecklistItem].self, forKey: .checklist) ?? []
     }
 }
 
 enum NoteCalendar {
+    static func postponedDeadline(_ deadline: Date, byDays days: Int, now: Date = Date(), calendar: Calendar = .current) -> Date? {
+        guard days > 0,
+              let day = calendar.date(byAdding: .day, value: days, to: max(deadline, now)) else { return nil }
+        return settingDay(day, of: deadline, calendar: calendar)
+    }
+
     static func presentPriorities(in notes: [StickyNote]) -> [NotePriority?] {
         let levels: [NotePriority?] = [.high, .medium, .low, nil]
-        return levels.filter { level in notes.contains { $0.priority == level } }
+        return levels.filter { level in notes.contains { !$0.isCompleted && $0.priority == level } }
     }
 
     static func days(in month: Date, calendar: Calendar = .current) -> [Date] {

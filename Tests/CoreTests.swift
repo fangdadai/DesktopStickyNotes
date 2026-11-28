@@ -8,7 +8,7 @@ struct CoreTests {
         let storage = NoteStorage(url: directory.appendingPathComponent("notes.json"))
         let store = NoteStore(storage: storage)
         assert(store.notes.count == 1 && store.notes[0].color == .yellow)
-        let initialJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: storage.url)) as! [[String: Any]]
+        let initialJSON = try savedEntries(in: storage)
         assert(initialJSON[0]["deadline"] != nil, "Every newly created note must save a deadline")
         assert(store.notes[0].priority == nil)
         let first = store.notes[0].id
@@ -29,7 +29,7 @@ struct CoreTests {
         assert(!second.deadlineNeedsReview)
         try await Task.sleep(for: .milliseconds(650))
         let autosaved = try storage.load()
-        assert(autosaved == store.notes, "Edits must autosave without an explicit save call")
+        assert(autosaved?.notes == store.notes, "Edits must autosave without an explicit save call")
         try store.save()
         let restored = NoteStore(storage: storage)
         assert(restored.notes == store.notes, "JSON must preserve every note field")
@@ -37,7 +37,7 @@ struct CoreTests {
         assert(restored.note(first)?.deadline == Date(timeIntervalSince1970: 1_800_000_000))
         assert(restored.note(first)?.priority == .high)
         let titleOnlyStorage = NoteStorage(url: directory.appendingPathComponent("title-only.json"))
-        var titleOnly = try JSONSerialization.jsonObject(with: Data(contentsOf: storage.url)) as! [[String: Any]]
+        var titleOnly = try savedEntries(in: storage)
         for index in titleOnly.indices {
             titleOnly[index].removeValue(forKey: "deadline")
             titleOnly[index].removeValue(forKey: "priority")
@@ -60,7 +60,7 @@ struct CoreTests {
         let cleared = NoteStore(storage: storage)
         assert(cleared.note(first)?.deadline == changedDeadline && cleared.note(first)?.priority == nil, "Deadline edits and cleared priority must persist")
         let legacyStorage = NoteStorage(url: directory.appendingPathComponent("legacy.json"))
-        var legacy = try JSONSerialization.jsonObject(with: Data(contentsOf: storage.url)) as! [[String: Any]]
+        var legacy = try savedEntries(in: storage)
         for index in legacy.indices {
             for key in ["title", "deadline", "priority"] { legacy[index].removeValue(forKey: key) }
         }
@@ -73,6 +73,9 @@ struct CoreTests {
         assert(legacyStore.note(first)?.displayTitle == "First line", "Blank titles must fall back to the body")
         assert(legacyStore.note(second.id)?.displayTitle == "New Note")
         testCalendar()
+        try await testPostponing(in: directory)
+        try await testCompletion(in: directory)
+        try await testRecurringNotes(in: directory)
         restored.delete(first)
         restored.delete(second.id)
         try restored.save()
@@ -93,7 +96,7 @@ struct CoreTests {
         let preserved = try String(contentsOf: storage.url, encoding: .utf8)
         assert(preserved == "broken JSON")
         let duplicate = [second, second]
-        try storage.save(duplicate)
+        try storage.save(NoteLibrary(notes: duplicate))
         do {
             _ = try storage.load()
             assertionFailure("Duplicate note IDs must be rejected")
@@ -106,7 +109,117 @@ struct CoreTests {
         try FileManager.default.removeItem(at: blockedURL)
         blocked.flush()
         assert(blocked.errorMessage == nil, "Retry Save must recover after a write failure")
-        print("PASS: required deadlines, legacy migration and review flags, calendar boundaries/DST/day grouping/priority markers, independent notes, autosave, JSON round trip, empty library, screen bounds, corrupt-file protection, duplicate IDs, write errors")
+        print("PASS: recurrence rules, occurrence catch-up and history, editing and deletion scopes, checklist progress and scoring, legacy migration, completion, postponement, calendar, autosave, and storage")
+    }
+
+    private static func savedEntries(in storage: NoteStorage) throws -> [[String: Any]] {
+        let container = try JSONSerialization.jsonObject(with: Data(contentsOf: storage.url)) as! [String: Any]
+        return container["notes"] as! [[String: Any]]
+    }
+
+    @MainActor static func testCompletion(in directory: URL) async throws {
+        let storage = NoteStorage(url: directory.appendingPathComponent("completed.json"))
+        let store = NoteStore(storage: storage)
+        let id = store.notes[0].id
+        assert(!store.notes[0].isCompleted, "New notes must start incomplete")
+        let due = Date(timeIntervalSince1970: 1_000_000)
+        let now = due.addingTimeInterval(3600)
+        store.update(id) {
+            $0.title = "Keep the completed task"
+            $0.content = "Multiline\ntext stays intact"
+            $0.deadline = due
+            $0.priority = .high
+            $0.color = .blue
+            $0.isPinned = true
+            $0.isVisible = false
+        }
+        let other = store.createNote()
+        let original = store.notes[0]
+        assert(original.isOverdue(at: now))
+        store.update(id) { $0.isCompleted = true }
+        var expected = original
+        expected.isCompleted = true
+        assert(store.notes.count == 2 && store.note(id) == expected && store.note(other.id) == other, "Completion must retain this note and preserve every other field and note")
+        assert(!expected.isOverdue(at: now), "Completed tasks must not be overdue")
+        assert(store.postpone(id, byDays: 1, now: now) == nil && store.note(id) == expected, "Completed tasks must be reopened before postponing")
+        assert(NoteCalendar.notes(on: due, in: [expected]) == [expected], "Completed and hidden notes must remain in the calendar")
+        assert(NoteCalendar.presentPriorities(in: [expected]).isEmpty, "Completed priorities must not appear as outstanding work")
+        var pending = other
+        pending.deadline = due
+        pending.priority = .low
+        assert(NoteCalendar.presentPriorities(in: [expected, pending]) == [.low], "Mixed-day markers must include only incomplete priorities")
+        try await Task.sleep(for: .milliseconds(650))
+        let restored = NoteStore(storage: storage)
+        assert(restored.note(id) == expected, "Completion must autosave and survive relaunch")
+        restored.update(id) { $0.isCompleted = false }
+        restored.flush()
+        assert(NoteStore(storage: storage).note(id) == original, "Reopening must persist without altering task details")
+        assert(restored.note(id)!.isOverdue(at: now), "Reopened past deadlines become overdue again")
+        var legacy = try savedEntries(in: storage)
+        legacy[0].removeValue(forKey: "isCompleted")
+        legacy[0].removeValue(forKey: "checklist")
+        legacy[1]["isCompleted"] = NSNull()
+        try JSONSerialization.data(withJSONObject: legacy).write(to: storage.url)
+        let migrated = NoteStore(storage: storage)
+        assert(migrated.errorMessage == nil && migrated.notes.allSatisfy { !$0.isCompleted }, "Missing/null legacy completion state must default to incomplete")
+        assert(migrated.notes.allSatisfy { $0.occurrence == nil && $0.checklist.isEmpty }, "Existing notes must load without adopting recurrence or progress")
+    }
+
+    @MainActor static func testPostponing(in directory: URL) async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        func date(_ month: Int, _ day: Int, _ hour: Int = 17, _ minute: Int = 45) -> Date {
+            calendar.date(from: DateComponents(year: 2024, month: month, day: day, hour: hour, minute: minute))!
+        }
+        let storage = NoteStorage(url: directory.appendingPathComponent("postponed.json"))
+        let store = NoteStore(storage: storage)
+        let id = store.notes[0].id
+        store.update(id) {
+            $0.deadline = date(3, 9)
+            $0.deadlineNeedsReview = true
+            $0.title = "Keep this task"
+            $0.content = "Independent content"
+            $0.priority = .high
+            $0.isPinned = true
+            $0.isVisible = false
+        }
+        let original = store.notes[0]
+        let other = store.createNote()
+        let now = date(3, 9, 12, 0)
+        assert(store.postpone(id, byDays: 1, now: now, calendar: calendar) == date(3, 10), "One day later must preserve the local time across spring DST")
+        var expected = original
+        expected.deadline = date(3, 10); expected.deadlineNeedsReview = false
+        assert(store.note(id) == expected && store.note(other.id) == other, "Postponing must change only this note's deadline and review state")
+        assert(store.canUndoPostpone(id))
+        try await Task.sleep(for: .milliseconds(650))
+        assert(NoteStore(storage: storage).note(id) == expected, "Postponed deadlines must autosave and survive relaunch")
+        assert(store.postpone(id, byDays: 7, now: now, calendar: calendar) == date(3, 17), "Repeated postponements must advance the current deadline")
+        store.undoPostpone(id)
+        assert(store.note(id) == expected && !store.canUndoPostpone(id), "Undo must restore the most recent deadline without changing other fields")
+        store.setDeadline(id, to: date(3, 1))
+        assert(store.postpone(id, byDays: 1, now: now, calendar: calendar) == date(3, 10), "An overdue task must move from today, not remain in the past")
+        store.setDeadline(id, to: date(3, 9, 8, 30))
+        assert(store.postpone(id, byDays: 1, now: now, calendar: calendar) == date(3, 10, 8, 30), "An earlier time today must retain its clock time tomorrow")
+        store.setDeadline(id, to: date(11, 2))
+        assert(store.postpone(id, byDays: 1, now: date(11, 2, 12, 0), calendar: calendar) == date(11, 3), "Fall DST must also preserve local time")
+        store.setDeadline(id, to: date(12, 31))
+        let nextYear = calendar.date(from: DateComponents(year: 2025, month: 1, day: 1, hour: 17, minute: 45))!
+        assert(store.postpone(id, byDays: 1, now: now, calendar: calendar) == nextYear, "Postponing must cross year boundaries")
+        store.setDeadline(id, to: date(3, 20))
+        assert(!store.canUndoPostpone(id), "A manual deadline edit must invalidate an older undo")
+        store.undoPostpone(id)
+        assert(store.note(id)?.deadline == date(3, 20))
+        assert(store.postpone(id, byDays: 0, now: now, calendar: calendar) == nil)
+        assert(store.postpone(id, byDays: -1, now: now, calendar: calendar) == nil)
+        assert(store.postpone(UUID(), byDays: 1, now: now, calendar: calendar) == nil)
+        assert(store.note(id)?.deadline == date(3, 20), "Invalid postponements must not alter a task")
+        store.update(id) { $0.deadlineNeedsReview = true }
+        _ = store.postpone(id, byDays: 1, now: now, calendar: calendar)
+        store.undoPostpone(id)
+        assert(store.note(id)?.deadlineNeedsReview == true, "Undo must restore a prior review flag")
+        _ = store.postpone(id, byDays: 1, now: now, calendar: calendar)
+        store.delete(id)
+        assert(!store.canUndoPostpone(id), "Deleting a note must clear its postponement history")
     }
 
     static func testCalendar() {

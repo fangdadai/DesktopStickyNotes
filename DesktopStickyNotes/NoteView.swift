@@ -5,6 +5,7 @@ struct NoteView: View {
     @ObservedObject var store: NoteStore
     let manager: WindowManager
     private let ink = Color(red: 0.20, green: 0.18, blue: 0.15)
+    @State private var showsProgress = true
 
     var body: some View {
         if let note = store.note(id) {
@@ -15,7 +16,14 @@ struct NoteView: View {
                         Image(systemName: "plus").frame(width: 24, height: 24)
                     }
                     .help("New Note (⌘N)").accessibilityLabel("New Note")
+                    CompletionButton(id: id, store: store)
                     Spacer()
+                    if note.occurrence != nil {
+                        Button { manager.editNote(id, tab: .repeatSchedule) } label: {
+                            Image(systemName: "repeat").frame(width: 20, height: 24)
+                        }
+                        .help("Edit recurrence").accessibilityLabel("Edit recurrence")
+                    }
                     Button { store.update(id) { $0.isPinned.toggle() } } label: {
                         Image(systemName: note.isPinned ? "pin.fill" : "pin").frame(width: 24, height: 24)
                     }
@@ -23,6 +31,8 @@ struct NoteView: View {
                     .accessibilityLabel(note.isPinned ? "Unpin Note" : "Pin Note")
                     .accessibilityValue(note.isPinned ? "Pinned" : "Unpinned")
                     Menu {
+                        NoteEditActions(id: id, manager: manager)
+                        Divider()
                         Picker("Note Color", selection: Binding(get: { store.note(id)?.color ?? .yellow }, set: { color in store.update(id) { $0.color = color } })) {
                             ForEach(NoteColor.allCases) { color in Text(color.name).tag(color) }
                         }
@@ -45,21 +55,35 @@ struct NoteView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .accessibilityLabel("Note title")
                     .padding(.horizontal, 17).padding(.top, 14)
-                ZStack(alignment: .topLeading) {
-                    if note.content.isEmpty {
-                        Text("Write something…").foregroundStyle(ink.opacity(0.65))
-                            .padding(.horizontal, 5)
-                            .allowsHitTesting(false).accessibilityHidden(true)
+                if !note.checklist.isEmpty {
+                    Picker("Note content", selection: $showsProgress) {
+                        Text("Note").tag(false)
+                        Text("Progress").tag(true)
                     }
-                    TextEditor(text: Binding(get: { store.note(id)?.content ?? "" }, set: { text in store.update(id) { $0.content = text } }))
-                        .scrollContentBackground(.hidden)
-                        .accessibilityLabel("Note text")
+                    .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                    .padding(.horizontal, 17).padding(.top, 8)
                 }
-                .font(.system(size: 16))
-                .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
+                if !note.checklist.isEmpty && showsProgress {
+                    NoteChecklistView(note: note, store: store)
+                } else {
+                    ZStack(alignment: .topLeading) {
+                        if note.content.isEmpty {
+                            Text("Write something…").foregroundStyle(ink.opacity(0.65))
+                                .padding(.horizontal, 5)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                        TextEditor(text: Binding(get: { store.note(id)?.content ?? "" }, set: { text in store.update(id) { $0.content = text } }))
+                            .scrollContentBackground(.hidden)
+                            .accessibilityLabel("Note text")
+                    }
+                    .font(.system(size: 16))
+                    .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
+                }
 
-                HStack(spacing: 12) {
+                HStack(spacing: 6) {
                     DeadlineButton(id: id, store: store)
+                        .layoutPriority(1)
+                    PostponeMenu(id: id, store: store, compact: true)
                     Spacer(minLength: 0)
                     Menu {
                         Picker("Priority", selection: Binding<NotePriority?>(get: { store.note(id)?.priority }, set: { priority in

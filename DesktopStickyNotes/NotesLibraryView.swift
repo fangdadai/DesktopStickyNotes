@@ -3,8 +3,10 @@ import SwiftUI
 struct NotesLibraryView: View {
     @ObservedObject var store: NoteStore
     let manager: WindowManager
+    @State private var showsHistory = false
 
     var body: some View {
+        let history = store.historicalNotes
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
@@ -20,9 +22,17 @@ struct NotesLibraryView: View {
             }
             .padding(.horizontal, 20).padding(.vertical, 16)
             Divider()
-            let reviewCount = store.notes.filter(\.deadlineNeedsReview).count
+            if !history.isEmpty {
+                Picker("Notes to show", selection: $showsHistory) {
+                    Text("Current").tag(false)
+                    Text("History (\(history.count))").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                .padding(.horizontal, 20).padding(.vertical, 8)
+            }
+            let reviewCount = store.notes.filter { $0.deadlineNeedsReview && !$0.isCompleted }.count
             if reviewCount > 0 {
-                Text("\(reviewCount) \(reviewCount == 1 ? "note needs" : "notes need") a deadline review. Open a note to choose its deadline.")
+                Text("\(reviewCount) \(reviewCount == 1 ? "note needs" : "notes need") a deadline review. Choose a deadline below.")
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 20).padding(.vertical, 10)
             }
@@ -36,60 +46,65 @@ struct NotesLibraryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(store.notes) { note in
+                List(showsHistory && !history.isEmpty ? history : store.currentNotes) { note in
                     HStack(spacing: 12) {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(note.color.swiftUIColor)
-                            .frame(width: 20, height: 26)
-                            .accessibilityLabel("\(note.color.name) note")
-                        Button { manager.restore(note.id) } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(note.displayTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                                Text(note.content.isEmpty ? "Empty note" : note.content.replacingOccurrences(of: "\n", with: " "))
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                HStack(spacing: 10) {
-                                    PriorityLabel(priority: note.priority).fixedSize()
-                                    Label {
-                                        Text(note.deadline, format: .dateTime.month(.abbreviated).day().hour().minute())
-                                    } icon: { Image(systemName: "calendar") }
-                                    .lineLimit(1)
-                                    .help(note.deadline.formatted(date: .abbreviated, time: .shortened))
-                                    .accessibilityLabel("Deadline: " + note.deadline.formatted(date: .abbreviated, time: .shortened))
-                                    if note.deadlineNeedsReview { Text("Review") }
+                        CompletionButton(id: note.id, store: store, compact: true)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button { manager.restore(note.id) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 8) {
+                                        Text(note.displayTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                                            .strikethrough(note.isCompleted)
+                                            .foregroundStyle(note.isCompleted ? Color.secondary : Color.primary)
+                                        NoteBadges(note: note)
+                                    }
+                                    Text(note.content.isEmpty ? "Empty note" : note.content.replacingOccurrences(of: "\n", with: " "))
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
-                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain).help("Open Note")
+                            HStack(spacing: 12) {
+                                PriorityLabel(priority: note.priority).fixedSize()
+                                DeadlineButton(id: note.id, store: store)
+                            }
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        .help("Open Note")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         if note.isPinned {
                             Image(systemName: "pin.fill").foregroundStyle(.secondary)
                                 .accessibilityLabel("Pinned")
                         }
-                        Button(note.isVisible ? "Hide" : "Show") {
-                            if note.isVisible { manager.hide(note.id) } else { manager.restore(note.id) }
+                        VStack(alignment: .trailing, spacing: 12) {
+                            HStack(spacing: 8) {
+                                Button(note.isVisible ? "Hide" : "Show") {
+                                    if note.isVisible { manager.hide(note.id) } else { manager.restore(note.id) }
+                                }
+                                .font(.system(size: 12, weight: .medium))
+                                .buttonStyle(.borderless).controlSize(.small)
+                                .frame(width: 44)
+                                .accessibilityLabel(note.isVisible ? "Hide \(note.displayTitle)" : "Show \(note.displayTitle)")
+                                Menu {
+                                    Button("Open Note") { manager.restore(note.id) }
+                                    NoteEditActions(id: note.id, manager: manager, surface: .library)
+                                    Divider()
+                                    Button(note.isPinned ? "Unpin Note" : "Pin Note") {
+                                        store.update(note.id) { $0.isPinned.toggle() }
+                                    }
+                                    Picker("Note Color", selection: Binding(get: { store.note(note.id)?.color ?? .yellow }, set: { color in store.update(note.id) { $0.color = color } })) {
+                                        ForEach(NoteColor.allCases) { color in Text(color.name).tag(color) }
+                                    }
+                                    Divider()
+                                    Button("Delete Note…", role: .destructive) {
+                                        manager.confirmDelete(note.id, from: .library)
+                                    }
+                                } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .accessibilityLabel("Actions for \(note.displayTitle)")
+                            }
+                            PostponeMenu(id: note.id, store: store)
+                                .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         }
-                        .font(.system(size: 12, weight: .medium))
-                        .buttonStyle(.borderless).controlSize(.small)
-                        .frame(width: 44)
-                        .accessibilityLabel(note.isVisible ? "Hide \(note.displayTitle)" : "Show \(note.displayTitle)")
-                        Menu {
-                            Button("Open Note") { manager.restore(note.id) }
-                            Button(note.isPinned ? "Unpin Note" : "Pin Note") {
-                                store.update(note.id) { $0.isPinned.toggle() }
-                            }
-                            Picker("Note Color", selection: Binding(get: { store.note(note.id)?.color ?? .yellow }, set: { color in store.update(note.id) { $0.color = color } })) {
-                                ForEach(NoteColor.allCases) { color in Text(color.name).tag(color) }
-                            }
-                            Divider()
-                            Button("Delete Note…", role: .destructive) {
-                                manager.confirmDelete(note.id, fromLibrary: true)
-                            }
-                        } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityLabel("Actions for \(note.displayTitle)")
                     }
                     .padding(.vertical, 6).frame(minHeight: 52)
                 }
